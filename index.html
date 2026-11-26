@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Konfigurator wiaty 3D</title>
+<style>
+  :root { --tlo: #eef0f2; --panel: #fff; --tekst: #1d2226; --szary: #5d666d; --akcent: #1f6feb; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--tekst); background: var(--tlo); }
+  .uklad { display: grid; height: 100%; grid-template-rows: 55vh 1fr; }
+  @media (min-width: 860px) { .uklad { grid-template-rows: none; grid-template-columns: 1fr 340px; } }
+  #scena { position: relative; min-height: 0; touch-action: none; }
+  #scena canvas { display: block; width: 100%; height: 100%; }
+  .podpowiedz { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--szary); pointer-events: none; }
+  aside { background: var(--panel); padding: 16px; overflow-y: auto; box-shadow: 0 -2px 12px rgba(0,0,0,.06); }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .pole { margin-bottom: 14px; }
+  .pole label { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
+  .pole output { font-weight: 400; color: var(--szary); }
+  input[type=range] { width: 100%; accent-color: var(--akcent); height: 28px; }
+  .kolory { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .kolory button { aspect-ratio: 1; border-radius: 8px; border: 2px solid #d0d5da; cursor: pointer; }
+  .kolory button[aria-pressed=true] { border-color: var(--akcent); box-shadow: 0 0 0 2px var(--akcent); }
+  .nazwa-koloru { font-size: 13px; color: var(--szary); margin-top: 6px; }
+  .cena { margin: 16px 0; padding: 12px; background: var(--tlo); border-radius: 8px; position: sticky; bottom: 0; box-shadow: 0 -6px 12px #fff; }
+  .cena strong { display: block; font-size: 24px; }
+  .cena small, .uwaga { color: var(--szary); font-size: 13px; }
+  .przycisk { width: 100%; padding: 12px; border: 0; border-radius: 8px; background: var(--akcent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .przycisk:disabled { opacity: .6; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="uklad">
+  <div id="scena"><span class="podpowiedz">Obracaj palcem lub myszą, przybliżaj dwoma palcami / kółkiem</span></div>
+  <aside>
+    <h1>Twoja wiata</h1>
+    <div class="pole"><label for="szer">Szerokość <output id="szer-w"></output></label>
+      <input id="szer" type="range" min="2" max="7" step="0.1" value="4"></div>
+    <div class="pole"><label for="dl">Długość <output id="dl-w"></output></label>
+      <input id="dl" type="range" min="2" max="5" step="0.1" value="3"></div>
+    <div class="pole"><label for="wys">Wysokość z przodu <output id="wys-w"></output></label>
+      <input id="wys" type="range" min="2.2" max="3" step="0.05" value="2.5"></div>
+    <div class="pole"><label for="kat">Kąt dachu <output id="kat-w"></output></label>
+      <input id="kat" type="range" min="3" max="15" step="1" value="8"></div>
+    <div class="pole"><label>Kolor poszycia</label>
+      <div class="kolory" id="kolory"></div>
+      <div class="nazwa-koloru" id="nazwa-koloru"></div></div>
+    <div class="cena"><small>Cena orientacyjna</small><strong id="cena"></strong></div>
+    <button class="przycisk" id="pdf">Generuj specyfikację (PDF)</button>
+    <p class="uwaga">Przykładowy cennik w demie. Kolory na ekranie są przybliżone.</p>
+  </aside>
+</div>
+
+<script src="model.js"></script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// Przybliżone odpowiedniki RAL w sRGB; wzornik fizyczny wygląda inaczej niż ekran.
+const RAL = [
+  ["7016", "Antracyt", "#383e42"], ["9005", "Czerń", "#0e0e10"], ["9016", "Biel", "#f1f0ea"],
+  ["7035", "Jasnoszary", "#c5c7c4"], ["9006", "Srebrny", "#a1a1a0"], ["8017", "Brąz czekoladowy", "#45322e"],
+  ["3009", "Czerwień tlenkowa", "#6d342d"], ["6005", "Zieleń mchu", "#0f4336"],
+];
+const PROFIL = { slup: 0.12, belkaWys: 0.2, krokiewSzer: 0.06, krokiewWys: 0.12, poszycie: 0.03, okap: 0.15 };
+
+const stan = { szer: 4, dl: 3, wys: 2.5, kat: 8, ral: RAL[0] };
+const el = (id) => document.getElementById(id);
+const m = (x) => x.toFixed(2).replace(".", ",") + " m";
+
+// --- scena ---
+const kontener = el("scena");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); // wyżej telefon tylko się grzeje
+renderer.shadowMap.enabled = true;
+kontener.prepend(renderer.domElement);
+
+const scena = new THREE.Scene();
+scena.background = new THREE.Color("#eef0f2");
+const kamera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+kamera.position.set(6.5, 4, 7.5);
+
+const sterowanie = new OrbitControls(kamera, renderer.domElement);
+sterowanie.target.set(0, 1.3, 0);
+Object.assign(sterowanie, { enableDamping: true, enablePan: false, minDistance: 4, maxDistance: 18, maxPolarAngle: Math.PI * 0.48 });
+
+scena.add(new THREE.HemisphereLight("#ffffff", "#8a9096", 1.6));
+const slonce = new THREE.DirectionalLight("#ffffff", 2.2);
+slonce.position.set(5, 9, 6);
+slonce.castShadow = true;
+slonce.shadow.mapSize.set(1024, 1024);
+Object.assign(slonce.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7 });
+scena.add(slonce);
+
+const podloze = new THREE.Mesh(new THREE.CircleGeometry(14, 48), new THREE.MeshStandardMaterial({ color: "#d9dde0" }));
+podloze.rotation.x = -Math.PI / 2;
+podloze.receiveShadow = true;
+scena.add(podloze);
+
+// Jedna geometria 1×1×1 skalowana na każdy element: przebudowa przy suwaku nic nie alokuje na GPU.
+const kostka = new THREE.BoxGeometry(1, 1, 1);
+const matKonstrukcji = new THREE.MeshStandardMaterial({ color: "#383e42", roughness: 0.5, metalness: 0.3 });
+const matPoszycia = new THREE.MeshStandardMaterial({ color: stan.ral[2], roughness: 0.6, metalness: 0.2 });
+const wiata = new THREE.Group();
+scena.add(wiata);
+
+function element(mat, [sx, sy, sz], [x, y, z], katX = 0) {
+  const e = new THREE.Mesh(kostka, mat);
+  e.scale.set(sx, sy, sz);
+  e.position.set(x, y, z);
+  e.rotation.x = katX;
+  e.castShadow = e.receiveShadow = true;
+  wiata.add(e);
+}
+
+function zbuduj() {
+  const { szer, dl, wys } = stan;
+  const u = Pergola.uklad(stan);
+  const P = PROFIL;
+  wiata.clear();
+  for (const x of u.slupyX) {
+    element(matKonstrukcji, [P.slup, u.wysPrzod, P.slup], [x, u.wysPrzod / 2, dl / 2]);
+    element(matKonstrukcji, [P.slup, u.wysTyl, P.slup], [x, u.wysTyl / 2, -dl / 2]);
+  }
+  element(matKonstrukcji, [szer + P.slup, P.belkaWys, P.slup], [0, u.wysPrzod + P.belkaWys / 2, dl / 2]);
+  element(matKonstrukcji, [szer + P.slup, P.belkaWys, P.slup], [0, u.wysTyl + P.belkaWys / 2, -dl / 2]);
+
+  // Krokwie leżą na belkach; obrót wokół X o +kąt opuszcza koniec od strony przodu (+z).
+  const srodekY = (u.wysPrzod + u.wysTyl) / 2 + P.belkaWys;
+  const normalna = new THREE.Vector3(0, Math.cos(u.rad), Math.sin(u.rad));
+  const krokiewY = srodekY + P.krokiewWys / 2;
+  for (const x of u.krokwieX) {
+    element(matKonstrukcji, [P.krokiewSzer, P.krokiewWys, u.dlDachu + P.slup], [x, krokiewY, 0], u.rad);
+  }
+  const p = normalna.multiplyScalar(P.krokiewWys / 2 + P.poszycie / 2).add(new THREE.Vector3(0, krokiewY, 0));
+  element(matPoszycia, [szer + 2 * P.okap, P.poszycie, u.dlDachu + 2 * P.okap], [p.x, p.y, p.z], u.rad);
+
+  el("cena").textContent = "ok. " + new Intl.NumberFormat("pl-PL").format(Pergola.cena(stan)) + " zł";
+  dopasujKamere();
+}
+
+// Kamera odsuwa się, gdy bryła przestaje mieścić się w kadrze. Sama nie przybliża, żeby nie walczyć z palcem klienta.
+function dopasujKamere() {
+  const kula = new THREE.Box3().setFromObject(wiata).getBoundingSphere(new THREE.Sphere());
+  const polPionowo = THREE.MathUtils.degToRad(kamera.fov / 2);
+  const polKata = Math.min(polPionowo, Math.atan(Math.tan(polPionowo) * kamera.aspect));
+  const potrzeba = (kula.radius / Math.sin(polKata)) * 1.05;
+  sterowanie.target.copy(kula.center);
+  const od = kamera.position.clone().sub(kula.center);
+  kamera.position.copy(kula.center).add(od.setLength(Math.max(od.length(), potrzeba)));
+  sterowanie.maxDistance = Math.max(18, potrzeba);
+  odswiez = true;
+}
+
+let odswiez = true;
+renderer.setAnimationLoop(() => {
+  // Renderujemy tylko, gdy coś się rusza: telefon nie liczy 60 klatek nieruchomego obrazu.
+  if (sterowanie.update() || odswiez) { renderer.render(scena, kamera); odswiez = false; }
+});
+new ResizeObserver(() => {
+  const { clientWidth: w, clientHeight: h } = kontener;
+  renderer.setSize(w, h, false);
+  kamera.aspect = w / h;
+  kamera.updateProjectionMatrix();
+  dopasujKamere();
+}).observe(kontener);
+
+// --- panel ---
+for (const id of ["szer", "dl", "wys", "kat"]) {
+  const suwak = el(id);
+  const pokaz = () => (el(id + "-w").textContent = id === "kat" ? stan.kat + "°" : m(stan[id]));
+  suwak.addEventListener("input", () => { stan[id] = Number(suwak.value); pokaz(); zbuduj(); });
+  stan[id] = Number(suwak.value);
+  pokaz();
+}
+for (const r of RAL) {
+  const b = document.createElement("button");
+  b.style.background = r[2];
+  b.setAttribute("aria-label", `RAL ${r[0]} ${r[1]}`);
+  b.setAttribute("aria-pressed", r === stan.ral);
+  b.addEventListener("click", () => {
+    stan.ral = r;
+    matPoszycia.color.set(r[2]);
+    document.querySelectorAll(".kolory button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    el("nazwa-koloru").textContent = `RAL ${r[0]} ${r[1]}`;
+    odswiez = true;
+  });
+  el("kolory").append(b);
+}
+el("nazwa-koloru").textContent = `RAL ${stan.ral[0]} ${stan.ral[1]}`;
+zbuduj();
+
+// --- specyfikacja PDF ---
+// jsPDF ładujemy dopiero po kliknięciu, żeby nie spowalniać pierwszego wejścia na stronę.
+const wczytajJsPDF = () => window.jspdf ? Promise.resolve() : new Promise((ok, blad) => {
+  const s = document.createElement("script");
+  s.src = "https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js";
+  s.onload = ok; s.onerror = () => blad(new Error("Nie udało się pobrać jsPDF"));
+  document.head.append(s);
+});
+
+// Rzut prostokątny bryły z kierunku `oko`, na białym tle, bez podłoża.
+function rzut(r, oko, gora) {
+  const box = new THREE.Box3().setFromObject(wiata);
+  const srodek = box.getCenter(new THREE.Vector3());
+  const rozmiar = box.getSize(new THREE.Vector3());
+  // Rozpiętość kadru w osiach ekranu: dla widoku z przodu x i y, z boku z i y, z góry x i z.
+  const [sw, sh] = oko.z ? [rozmiar.x, rozmiar.y] : oko.x ? [rozmiar.z, rozmiar.y] : [rozmiar.x, rozmiar.z];
+  const { width: W, height: H } = r.domElement;
+  const pol = Math.max(sw / 2, (sh / 2) * (W / H)) * 1.15;
+  const cam = new THREE.OrthographicCamera(-pol, pol, pol * H / W, -pol * H / W, 0.1, 100);
+  cam.up.copy(gora);
+  cam.position.copy(srodek).addScaledVector(oko, 30);
+  cam.lookAt(srodek);
+  r.render(scena, cam);
+  return r.domElement.toDataURL("image/png");
+}
+
+el("pdf").addEventListener("click", async () => {
+  const przycisk = el("pdf");
+  przycisk.disabled = true;
+  przycisk.textContent = "Przygotowuję…";
+  const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  try {
+    await wczytajJsPDF();
+    r.setSize(900, 600, false);
+    podloze.visible = false;
+    scena.background = new THREE.Color("#ffffff");
+    const Y = new THREE.Vector3(0, 1, 0);
+    const widoki = [
+      ["Widok z przodu", rzut(r, new THREE.Vector3(0, 0, 1), Y), `szerokość ${m(stan.szer)}`],
+      ["Widok z boku", rzut(r, new THREE.Vector3(1, 0, 0), Y), `długość ${m(stan.dl)}, kąt ${stan.kat}°`],
+      ["Widok z góry", rzut(r, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, -1)), `dach ${m(stan.szer + 2 * PROFIL.okap)} × ${m(Pergola.uklad(stan).dlDachu + 2 * PROFIL.okap)}`],
+    ];
+    // shortcut: stronę rysujemy na canvasie i wstawiamy jako obraz, bo czcionki jsPDF nie mają polskich znaków;
+    // tekst w PDF nie jest zaznaczalny. W wersji produkcyjnej: osadzona czcionka TTF i rysunek wektorowy.
+    const c = document.createElement("canvas");
+    c.width = 1240; c.height = 1754; // A4 przy 150 dpi
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = "#1d2226";
+    g.font = "bold 44px system-ui, sans-serif"; g.fillText("Specyfikacja wiaty", 90, 130);
+    g.font = "26px system-ui, sans-serif"; g.fillStyle = "#5d666d";
+    g.fillText(new Date().toLocaleDateString("pl-PL"), 90, 175);
+    const u = Pergola.uklad(stan);
+    const wiersze = [
+      ["Szerokość", m(stan.szer)], ["Długość", m(stan.dl)],
+      ["Wysokość z przodu / z tyłu", `${m(u.wysPrzod)} / ${m(u.wysTyl)}`], ["Kąt dachu", stan.kat + "°"],
+      ["Kolor poszycia", `RAL ${stan.ral[0]} ${stan.ral[1]}`], ["Słupy", String(2 * u.slupyX.length)],
+      ["Cena orientacyjna", el("cena").textContent.replace("ok. ", "")],
+    ];
+    g.font = "28px system-ui, sans-serif";
+    wiersze.forEach(([k, v], i) => {
+      g.fillStyle = "#5d666d"; g.fillText(k, 90, 260 + i * 46);
+      g.fillStyle = "#1d2226"; g.fillText(v, 560, 260 + i * 46);
+    });
+    const obrazy = await Promise.all(widoki.map(([, src]) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.src = src; })));
+    const miejsca = [[90, 640, 510, 340], [640, 640, 510, 340], [90, 1110, 690, 460]];
+    widoki.forEach(([tytul, , opis], i) => {
+      const [x, y, w, h] = miejsca[i];
+      g.strokeStyle = "#d0d5da"; g.strokeRect(x, y, w, h);
+      g.drawImage(obrazy[i], x + 1, y + 1, w - 2, h - 2);
+      g.fillStyle = "#1d2226"; g.font = "bold 24px system-ui, sans-serif"; g.fillText(tytul, x, y - 14);
+      g.fillStyle = "#5d666d"; g.font = "22px system-ui, sans-serif"; g.fillText(opis, x, y + h + 32);
+    });
+    const pdf = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+    pdf.addImage(c.toDataURL("image/jpeg", 0.9), "JPEG", 0, 0, 210, 297);
+    pdf.save("specyfikacja-wiaty.pdf");
+  } catch (e) {
+    alert("Nie udało się przygotować PDF: " + e.message);
+  } finally {
+    podloze.visible = true;
+    scena.background = new THREE.Color("#eef0f2");
+    r.dispose(); r.forceContextLoss();
+    przycisk.disabled = false;
+    przycisk.textContent = "Generuj specyfikację (PDF)";
+    odswiez = true;
+  }
+});
+window.__demo = { stan, wiata }; // do sprawdzania w konsoli
+</script>
+</body>
+</html>
