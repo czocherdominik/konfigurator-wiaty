@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Konfigurator wiaty 3D</title>
+<meta name="description" content="Konfigurator wiaty w przeglądarce: wymiary, kąt dachu, kolor RAL, cena na bieżąco i PDF ze specyfikacją.">
+<meta property="og:title" content="Konfigurator wiaty 3D">
+<meta property="og:description" content="Ustaw wymiary i kolor, zobacz cenę i pobierz specyfikację w PDF.">
+<link rel="icon" href="data:,">
+<meta property="og:image" content="https://czocherdominik.github.io/konfigurator-wiaty/podglad.jpg">
 <style>
   :root { --tlo: #eef0f2; --panel: #fff; --tekst: #1d2226; --szary: #5d666d; --akcent: #1f6feb; }
   * { box-sizing: border-box; }
@@ -13,6 +18,8 @@
   #scena { position: relative; min-height: 0; touch-action: none; }
   #scena canvas { display: block; width: 100%; height: 100%; }
   .podpowiedz { position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--szary); pointer-events: none; }
+  .etykiety { position: absolute; top: 0; left: 0; pointer-events: none; }
+  .wymiar { padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,.92); font-size: 12px; font-weight: 600; color: var(--tekst); box-shadow: 0 1px 3px rgba(0,0,0,.18); white-space: nowrap; }
   aside { background: var(--panel); padding: 16px; overflow-y: auto; box-shadow: 0 -2px 12px rgba(0,0,0,.06); }
   h1 { font-size: 18px; margin: 0 0 12px; }
   .pole { margin-bottom: 14px; }
@@ -62,6 +69,8 @@
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 
 // Przybliżone odpowiedniki RAL w sRGB; wzornik fizyczny wygląda inaczej niż ekran.
 const RAL = [
@@ -69,7 +78,7 @@ const RAL = [
   ["7035", "Jasnoszary", "#c5c7c4"], ["9006", "Srebrny", "#a1a1a0"], ["8017", "Brąz czekoladowy", "#45322e"],
   ["3009", "Czerwień tlenkowa", "#6d342d"], ["6005", "Zieleń mchu", "#0f4336"],
 ];
-const PROFIL = { slup: 0.12, belkaWys: 0.2, krokiewSzer: 0.06, krokiewWys: 0.12, poszycie: 0.03, okap: 0.15 };
+const PROFIL = { slup: 0.12, belkaWys: 0.2, krokiewSzer: 0.06, krokiewWys: 0.12, okap: 0.15 };
 
 const stan = { szer: 4, dl: 3, wys: 2.5, kat: 8, ral: RAL[0] };
 const el = (id) => document.getElementById(id);
@@ -80,10 +89,22 @@ const kontener = el("scena");
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); // wyżej telefon tylko się grzeje
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping; // w odróżnieniu od ACES nie przesuwa odcieni RAL
 kontener.prepend(renderer.domElement);
+const etykiety = new CSS2DRenderer();
+etykiety.domElement.className = "etykiety";
+kontener.append(etykiety.domElement);
 
+const TLO = "#eef0f2";
 const scena = new THREE.Scene();
-scena.background = new THREE.Color("#eef0f2");
+scena.background = new THREE.Color(TLO);
+scena.fog = new THREE.Fog(TLO, 22, 45); // rozmywa krawędź podłoża i końce ściany
+// Odbicia z wbudowanego „pokoju” Three.js: metal wygląda jak metal, bez pobierania pliku HDR.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scena.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+pmrem.dispose();
+scena.environmentIntensity = 0.35; // przy pełnej sile odbicia zjadają cień słońca
 const kamera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
 kamera.position.set(6.5, 4, 7.5);
 
@@ -91,34 +112,96 @@ const sterowanie = new OrbitControls(kamera, renderer.domElement);
 sterowanie.target.set(0, 1.3, 0);
 Object.assign(sterowanie, { enableDamping: true, enablePan: false, minDistance: 4, maxDistance: 18, maxPolarAngle: Math.PI * 0.48 });
 
-scena.add(new THREE.HemisphereLight("#ffffff", "#8a9096", 1.6));
-const slonce = new THREE.DirectionalLight("#ffffff", 2.2);
-slonce.position.set(5, 9, 6);
+scena.add(new THREE.HemisphereLight("#ffffff", "#8a9096", 0.25));
+const slonce = new THREE.DirectionalLight("#ffffff", 3.4);
+slonce.position.set(6, 12, 2); // wysoko z boku: cień pada pod wiatę, a nie za ścianę
 slonce.castShadow = true;
 slonce.shadow.mapSize.set(1024, 1024);
+slonce.shadow.normalBias = 0.02; // bez tego fale blachy rzucają cień same na siebie (paski)
 Object.assign(slonce.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7 });
 scena.add(slonce);
 
-const podloze = new THREE.Mesh(new THREE.CircleGeometry(14, 48), new THREE.MeshStandardMaterial({ color: "#d9dde0" }));
+// Kostka brukowa 20×10 cm z canvasu: daje skalę bez pobierania tekstur.
+function teksturaKostki() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512; // 1,6 × 1,6 m: 8 kostek w rzędzie, 16 rzędów
+  const g = c.getContext("2d");
+  g.fillStyle = "#86827b";
+  g.fillRect(0, 0, 512, 512);
+  // Stały pseudolos (ten sam przy każdym wejściu); kolumna liczona modulo 8, żeby tekstura łączyła się bez szwu.
+  const jasnosc = (r, k) => 63 + 9 * ((Math.sin(r * 12.9898 + k * 78.233) * 43758.5453) % 1 + 1) % 1;
+  for (let r = 0; r < 16; r++) for (let k = -1; k < 8; k++) {
+    g.fillStyle = `hsl(32 7% ${jasnosc(r, (k + 8) % 8)}%)`;
+    g.fillRect(k * 64 + (r % 2) * 32 + 2, r * 32 + 2, 60, 28);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(80 / 1.6, 80 / 1.6);
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+const otoczenie = new THREE.Group();
+const podloze = new THREE.Mesh(new THREE.CircleGeometry(40, 64), new THREE.MeshStandardMaterial({ map: teksturaKostki(), roughness: 0.95 }));
 podloze.rotation.x = -Math.PI / 2;
 podloze.receiveShadow = true;
-scena.add(podloze);
+// Ściana domu za wiatą daje skalę. Płaszczyzna widoczna tylko z przodu, więc nie zasłania widoku od tyłu.
+const plaszczyzna = new THREE.PlaneGeometry(1, 1);
+const sciana = new THREE.Mesh(plaszczyzna, new THREE.MeshStandardMaterial({ color: "#e7e2d9", roughness: 0.95 }));
+const cokol = new THREE.Mesh(plaszczyzna, new THREE.MeshStandardMaterial({ color: "#77736d", roughness: 0.9 }));
+sciana.receiveShadow = cokol.receiveShadow = true;
+otoczenie.add(podloze, sciana, cokol);
+scena.add(otoczenie);
 
-// Jedna geometria 1×1×1 skalowana na każdy element: przebudowa przy suwaku nic nie alokuje na GPU.
+// Elementy to jedna geometria 1×1×1 skalowana na wymiar: przebudowa przy suwaku nic nie alokuje na GPU.
+// Wyjątek: blacha dachu, bo liczba fal zależy od szerokości (stara geometria idzie do dispose).
 const kostka = new THREE.BoxGeometry(1, 1, 1);
-const matKonstrukcji = new THREE.MeshStandardMaterial({ color: "#383e42", roughness: 0.5, metalness: 0.3 });
-const matPoszycia = new THREE.MeshStandardMaterial({ color: stan.ral[2], roughness: 0.6, metalness: 0.2 });
+const rura = new THREE.CylinderGeometry(1, 1, 1, 12);
+const polowkaRury = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true, 0, Math.PI);
+const matKonstrukcji = new THREE.MeshStandardMaterial({ color: "#383e42", roughness: 0.35, metalness: 0.6 });
+const matRynny = new THREE.MeshStandardMaterial({ color: "#383e42", roughness: 0.35, metalness: 0.6, side: THREE.DoubleSide });
+const matPoszycia = new THREE.MeshStandardMaterial({ color: stan.ral[2], roughness: 0.45, metalness: 0.4 });
 const wiata = new THREE.Group();
 scena.add(wiata);
 
-function element(mat, [sx, sy, sz], [x, y, z], katX = 0) {
-  const e = new THREE.Mesh(kostka, mat);
+function element(mat, [sx, sy, sz], [x, y, z], katX = 0, geom = kostka, katZ = 0) {
+  const e = new THREE.Mesh(geom, mat);
   e.scale.set(sx, sy, sz);
   e.position.set(x, y, z);
-  e.rotation.x = katX;
+  e.rotation.set(katX, 0, katZ);
   e.castShadow = e.receiveShadow = true;
   wiata.add(e);
 }
+
+// Przekrój blachy trapezowej (typ T35): fala co 0,2 m, wysokość 3,5 cm. Wyciągnięty wzdłuż spadku dachu.
+const BLACHA = { fala: 0.2, wys: 0.035, grubosc: 0.006 };
+function geometriaBlachy(szer, dl) {
+  const n = Math.max(1, Math.round(szer / BLACHA.fala)), f = szer / n, h = BLACHA.wys;
+  const gora = [];
+  for (let i = 0; i < n; i++) {
+    const x = -szer / 2 + i * f;
+    gora.push([x, 0], [x + f * 0.3, 0], [x + f * 0.4, h], [x + f * 0.9, h]);
+  }
+  gora.push([szer / 2, 0]);
+  const dol = gora.slice().reverse().map(([x, y]) => [x, y - BLACHA.grubosc]);
+  const ksztalt = new THREE.Shape(gora.concat(dol).map(([x, y]) => new THREE.Vector2(x, y)));
+  const g = new THREE.ExtrudeGeometry(ksztalt, { depth: dl, bevelEnabled: false });
+  g.translate(0, 0, -dl / 2);
+  return g;
+}
+let geomBlachy = null;
+
+// Linie wymiarowe na ziemi i przy słupie, podpisy w HTML (zawsze czytelne, niezależnie od kąta kamery).
+const linieWymiarow = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: "#4a535a" }));
+scena.add(linieWymiarow);
+const etykieta = () => {
+  const d = document.createElement("div");
+  d.className = "wymiar";
+  const o = new CSS2DObject(d);
+  scena.add(o);
+  return o;
+};
+const podpisy = { szer: etykieta(), dl: etykieta(), wys: etykieta() };
 
 function zbuduj() {
   const { szer, dl, wys } = stan;
@@ -139,8 +222,43 @@ function zbuduj() {
   for (const x of u.krokwieX) {
     element(matKonstrukcji, [P.krokiewSzer, P.krokiewWys, u.dlDachu + P.slup], [x, krokiewY, 0], u.rad);
   }
-  const p = normalna.multiplyScalar(P.krokiewWys / 2 + P.poszycie / 2).add(new THREE.Vector3(0, krokiewY, 0));
-  element(matPoszycia, [szer + 2 * P.okap, P.poszycie, u.dlDachu + 2 * P.okap], [p.x, p.y, p.z], u.rad);
+  const p = normalna.clone().multiplyScalar(P.krokiewWys / 2 + BLACHA.grubosc).add(new THREE.Vector3(0, krokiewY, 0));
+  const dlBlachy = u.dlDachu + 2 * P.okap;
+  geomBlachy?.dispose();
+  geomBlachy = geometriaBlachy(szer + 2 * P.okap, dlBlachy);
+  element(matPoszycia, [1, 1, 1], [p.x, p.y, p.z], u.rad, geomBlachy);
+
+  // Rynna pod niższą krawędzią dachu i rura spustowa przy lewym słupie.
+  const rynnaR = 0.065;
+  const yR = p.y - Math.sin(u.rad) * dlBlachy / 2 - 0.04;
+  const zR = p.z + Math.cos(u.rad) * dlBlachy / 2 + 0.02;
+  element(matRynny, [rynnaR, szer + 2 * P.okap, rynnaR], [0, yR, zR], 0, polowkaRury, -Math.PI / 2);
+  element(matRynny, [0.04, yR, 0.04], [-szer / 2 - P.okap + 0.1, yR / 2, zR], 0, rura);
+
+  // Ściana domu tuż za tylnymi słupami, okap ponad dachem.
+  const hSciany = u.wysTyl + P.belkaWys + 1.2;
+  sciana.scale.set(80, hSciany, 1);
+  sciana.position.set(0, hSciany / 2, -dl / 2 - 0.3);
+  cokol.scale.set(80, 0.4, 1);
+  cokol.position.set(0, 0.2, -dl / 2 - 0.29);
+
+  // Wymiary: szerokość przed wiatą, długość z prawej, wysokość przy lewym przednim słupie.
+  const A = 0.6, T = 0.12, y = 0.02;
+  const zP = zR + A, xB = szer / 2 + P.okap + A, xL = -szer / 2 - P.okap - 0.35, zL = dl / 2;
+  const pkt = [
+    [-szer / 2, y, zP], [szer / 2, y, zP], [-szer / 2, y, zP - T], [-szer / 2, y, zP + T], [szer / 2, y, zP - T], [szer / 2, y, zP + T],
+    [xB, y, -dl / 2], [xB, y, dl / 2], [xB - T, y, -dl / 2], [xB + T, y, -dl / 2], [xB - T, y, dl / 2], [xB + T, y, dl / 2],
+    [xL, 0, zL], [xL, wys, zL], [xL - T, 0, zL], [xL + T, 0, zL], [xL - T, wys, zL], [xL + T, wys, zL],
+  ].map(([a, b, c]) => new THREE.Vector3(a, b, c));
+  linieWymiarow.geometry.setFromPoints(pkt);
+  linieWymiarow.geometry.computeBoundingSphere(); // inaczej kamera „gubi” linie po zmianie wymiarów
+  linieWymiarow.geometry.computeBoundingBox();
+  podpisy.szer.position.set(0, y, zP);
+  podpisy.dl.position.set(xB, y, 0);
+  podpisy.wys.position.set(xL, wys / 2, zL);
+  podpisy.szer.element.textContent = m(szer);
+  podpisy.dl.element.textContent = m(dl);
+  podpisy.wys.element.textContent = m(wys);
 
   el("cena").textContent = "ok. " + new Intl.NumberFormat("pl-PL").format(Pergola.cena(stan)) + " zł";
   dopasujKamere();
@@ -148,7 +266,7 @@ function zbuduj() {
 
 // Kamera odsuwa się, gdy bryła przestaje mieścić się w kadrze. Sama nie przybliża, żeby nie walczyć z palcem klienta.
 function dopasujKamere() {
-  const kula = new THREE.Box3().setFromObject(wiata).getBoundingSphere(new THREE.Sphere());
+  const kula = new THREE.Box3().setFromObject(wiata).expandByObject(linieWymiarow).getBoundingSphere(new THREE.Sphere());
   const polPionowo = THREE.MathUtils.degToRad(kamera.fov / 2);
   const polKata = Math.min(polPionowo, Math.atan(Math.tan(polPionowo) * kamera.aspect));
   const potrzeba = (kula.radius / Math.sin(polKata)) * 1.05;
@@ -162,11 +280,12 @@ function dopasujKamere() {
 let odswiez = true;
 renderer.setAnimationLoop(() => {
   // Renderujemy tylko, gdy coś się rusza: telefon nie liczy 60 klatek nieruchomego obrazu.
-  if (sterowanie.update() || odswiez) { renderer.render(scena, kamera); odswiez = false; }
+  if (sterowanie.update() || odswiez) { renderer.render(scena, kamera); etykiety.render(scena, kamera); odswiez = false; }
 });
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = kontener;
   renderer.setSize(w, h, false);
+  etykiety.setSize(w, h);
   kamera.aspect = w / h;
   kamera.updateProjectionMatrix();
   dopasujKamere();
@@ -231,7 +350,8 @@ el("pdf").addEventListener("click", async () => {
   try {
     await wczytajJsPDF();
     r.setSize(900, 600, false);
-    podloze.visible = false;
+    otoczenie.visible = linieWymiarow.visible = false;
+    scena.fog = null; // kamera rzutu stoi 30 m od bryły, mgła by ją wybieliła
     scena.background = new THREE.Color("#ffffff");
     const Y = new THREE.Vector3(0, 1, 0);
     const widoki = [
@@ -276,15 +396,16 @@ el("pdf").addEventListener("click", async () => {
   } catch (e) {
     alert("Nie udało się przygotować PDF: " + e.message);
   } finally {
-    podloze.visible = true;
-    scena.background = new THREE.Color("#eef0f2");
+    otoczenie.visible = linieWymiarow.visible = true;
+    scena.fog = new THREE.Fog(TLO, 22, 45);
+    scena.background = new THREE.Color(TLO);
     r.dispose(); r.forceContextLoss();
     przycisk.disabled = false;
     przycisk.textContent = "Generuj specyfikację (PDF)";
     odswiez = true;
   }
 });
-window.__demo = { stan, wiata }; // do sprawdzania w konsoli
+window.__demo = { stan, wiata, scena, slonce, kamera, sterowanie, odswiez: () => (odswiez = true) }; // do sprawdzania w konsoli
 </script>
 </body>
 </html>
